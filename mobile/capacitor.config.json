@@ -1,0 +1,19 @@
+{
+  "appId": "br.com.santtos.intercom",
+  "appName": "Santtos Intercom",
+  "webDir": "www",
+  "backgroundColor": "#050a12",
+  "android": {
+    "allowMixedContent": true,
+    "captureInput": true,
+    "webContentsDebuggingEnabled": false
+  },
+  "ios": {
+    "contentInset": "never",
+    "backgroundColor": "#050a12",
+    "limitsNavigationsToAppBoundDomains": false
+  },
+  "plugins": {
+    "SplashScreen": { "launchShowDuration": 600, "backgroundColor": "#050a12", "showSpinner": false }
+  }
+}

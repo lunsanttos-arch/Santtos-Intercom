@@ -17,10 +17,20 @@ const sessions = new Map();
 const clients = new Set();
 const replyGrants = new Map();
 const activeCalls = new Map();
+const loginAttempts = new Map();
+const SESSION_TTL_MS = Number(process.env.SESSION_TTL_HOURS || 24) * 60 * 60 * 1000;
+const MAX_BODY_BYTES = 64 * 1024;
+const LOGIN_WINDOW_MS = 10 * 60 * 1000;
+const LOGIN_MAX_FAILURES = 8;
 let tunnelProcess = null;
 let tunnelRestartTimer = null;
 let tunnelStopping = false;
 let tunnelState = { status: 'stopped', url: '', message: 'Túnel ainda não iniciado.', startedAt: null };
+
+const securityHeaders = { 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer', 'X-Frame-Options': 'DENY', 'Permissions-Policy': 'microphone=(self), camera=()' };
+// O app Android/iPhone (Capacitor) carrega a interface localmente e chama a API deste servidor.
+// A autenticação usa token Bearer (sem cookies), então liberar CORS para /api é seguro.
+const corsHeaders = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': 'Content-Type, Authorization', 'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS', 'Access-Control-Max-Age': '600' };
 
 const types = { '.html': 'text/html; charset=utf-8', '.js': 'application/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png' };
 
@@ -67,20 +77,63 @@ function safeFile(url) {
   const pathname = new URL(url, 'http://localhost').pathname;
   const requested = pathname === '/' ? '/index.html' : pathname;
   const file = path.resolve(PUBLIC_DIR, `.${requested}`);
-  return file.startsWith(PUBLIC_DIR) ? file : null;
+  return file === PUBLIC_DIR || file.startsWith(PUBLIC_DIR + path.sep) ? file : null;
 }
 
 function json(res, status, value) {
-  res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+  res.writeHead(status, { ...securityHeaders, ...corsHeaders, 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
   res.end(JSON.stringify(value));
 }
 
+class HttpError extends Error { constructor(status, message) { super(message); this.status = status; } }
+
 function body(req) {
   return new Promise((resolve, reject) => {
-    let raw = '';
-    req.on('data', chunk => { raw += chunk; if (raw.length > 1_000_000) req.destroy(); });
-    req.on('end', () => { try { resolve(JSON.parse(raw || '{}')); } catch (error) { reject(error); } });
+    const chunks = []; let size = 0, done = false;
+    const fail = error => { if (!done) { done = true; reject(error); } };
+    req.on('data', chunk => {
+      size += chunk.length;
+      if (done) return;
+      // Descarta o restante sem destruir o socket, para o cliente receber o 413.
+      if (size > MAX_BODY_BYTES) { chunks.length = 0; fail(new HttpError(413, 'Requisição muito grande.')); return; }
+      chunks.push(chunk);
+    });
+    req.on('error', fail);
+    req.on('aborted', () => fail(new HttpError(400, 'Requisição interrompida.')));
+    req.on('end', () => {
+      if (done) return; done = true;
+      try {
+        const value = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}');
+        resolve(value && typeof value === 'object' && !Array.isArray(value) ? value : {});
+      } catch { reject(new HttpError(400, 'JSON inválido.')); }
+    });
   });
+}
+
+function clientIp(req) { return String(req.socket.remoteAddress || 'unknown'); }
+function loginBlocked(ip) {
+  const entry = loginAttempts.get(ip);
+  if (!entry) return false;
+  if (Date.now() - entry.first > LOGIN_WINDOW_MS) { loginAttempts.delete(ip); return false; }
+  return entry.count >= LOGIN_MAX_FAILURES;
+}
+function registerLoginFailure(ip) {
+  const entry = loginAttempts.get(ip);
+  if (!entry || Date.now() - entry.first > LOGIN_WINDOW_MS) loginAttempts.set(ip, { first: Date.now(), count: 1 });
+  else entry.count++;
+}
+
+function createSession(user) {
+  const token = crypto.randomBytes(32).toString('hex');
+  sessions.set(token, { token, user, createdAt: Date.now(), lastSeen: Date.now() });
+  return token;
+}
+
+function activeTokens() { const tokens = new Set(); for (const client of clients) if (client.token) tokens.add(client.token); return tokens; }
+function pruneSessions() {
+  const now = Date.now(), inUse = activeTokens();
+  for (const [token, session] of sessions) if (!inUse.has(token) && now - session.lastSeen > SESSION_TTL_MS) sessions.delete(token);
+  for (const [ip, entry] of loginAttempts) if (now - entry.first > LOGIN_WINDOW_MS) loginAttempts.delete(ip);
 }
 
 function verifyPassword(user, password) {
@@ -93,7 +146,9 @@ function verifyPassword(user, password) {
 
 function sessionFrom(req) {
   const token = String(req.headers.authorization || '').replace(/^Bearer\s+/i, '');
-  return sessions.get(token);
+  const session = sessions.get(token);
+  if (session) session.lastSeen = Date.now();
+  return session;
 }
 
 function publicState() {
@@ -109,6 +164,8 @@ function adminSession(req) {
   const session = sessionFrom(req);
   return session?.user?.admin ? session : null;
 }
+
+function idList(value) { return Array.isArray(value) ? value.map(String) : []; }
 
 function channelName(value) {
   return String(value || '').trim().replace(/\s+/g, ' ').slice(0, 40);
@@ -171,6 +228,7 @@ function startQuickTunnel() {
 
 async function api(req, res) {
   const url = new URL(req.url, 'http://localhost');
+  if (req.method === 'OPTIONS') { res.writeHead(204, corsHeaders); return res.end(); }
   if (req.method === 'GET' && url.pathname === '/api/bootstrap') {
     return json(res, 200, { stationName: state.stationName, roles: state.roles.map(({ id, name }) => ({ id, name })) });
   }
@@ -181,25 +239,41 @@ async function api(req, res) {
     if (displayName.length < 2) return json(res, 400, { error: 'Informe seu nome.' });
     if (!role) return json(res, 400, { error: 'Escolha uma função válida.' });
     const user = { id: crypto.randomUUID(), username: '', displayName, roleId: role.id, admin: false };
-    const token = crypto.randomBytes(32).toString('hex');
-    sessions.set(token, { token, user, createdAt: Date.now() });
+    const token = createSession(user);
     return json(res, 200, { token, user, role, channels: state.channels, arAudio: state.arAudio, stationName: state.stationName, iceServers: config.iceServers });
   }
+  if (req.method === 'POST' && url.pathname === '/api/logout') {
+    const session = sessionFrom(req);
+    if (session) sessions.delete(session.token);
+    return json(res, 200, { ok: true });
+  }
   if (req.method === 'POST' && url.pathname === '/api/admin/login') {
+    const ip = clientIp(req);
+    if (loginBlocked(ip)) return json(res, 429, { error: 'Muitas tentativas incorretas. Aguarde alguns minutos.' });
     const input = await body(req);
     const username = String(input.username || '').toLowerCase();
     const user = state.users.find(item => item.admin && item.username.toLowerCase() === username);
-    if (!user || !verifyPassword(user, input.password)) return json(res, 401, { error: 'Usuário ou senha de gerenciamento incorretos.' });
-    const token = crypto.randomBytes(32).toString('hex');
+    if (!user || !verifyPassword(user, input.password)) { registerLoginFailure(ip); return json(res, 401, { error: 'Usuário ou senha de gerenciamento incorretos.' }); }
+    loginAttempts.delete(ip);
     const safeUser = { id: user.id, username: user.username, displayName: user.displayName, roleId: user.roleId, admin: true };
-    sessions.set(token, { token, user: safeUser, createdAt: Date.now() });
-    return json(res, 200, { token, user: safeUser });
+    const token = createSession(safeUser);
+    return json(res, 200, { token, user: safeUser, defaultPassword: verifyPassword(user, '2468') });
   }
   if (url.pathname === '/api/health') {
     return json(res, 200, { ok: true, participants: clients.size, uptime: Math.floor(process.uptime()) });
   }
   if (url.pathname.startsWith('/api/admin/') && !adminSession(req)) return json(res, 401, { error: 'Entre no gerenciamento para continuar.' });
   if (req.method === 'GET' && url.pathname === '/api/admin/state') return json(res, 200, publicState());
+  if (req.method === 'POST' && url.pathname === '/api/admin/password') {
+    const input = await body(req); const session = adminSession(req);
+    const user = state.users.find(item => item.id === session.user.id);
+    if (!user || !verifyPassword(user, input.currentPassword)) return json(res, 400, { error: 'A senha atual está incorreta.' });
+    const next = String(input.newPassword || '');
+    if (next.length < 6) return json(res, 400, { error: 'A nova senha precisa ter pelo menos 6 caracteres.' });
+    Object.assign(user, passwordRecord(next)); saveState();
+    for (const [token, item] of sessions) if (item.user.id === user.id && token !== session.token) sessions.delete(token);
+    return json(res, 200, { ok: true });
+  }
   if (req.method === 'GET' && url.pathname === '/api/admin/tunnel/status') return json(res, 200, tunnelState);
   if (req.method === 'POST' && url.pathname === '/api/admin/tunnel/restart') {
     startQuickTunnel(); return json(res, 202, tunnelState);
@@ -215,17 +289,17 @@ async function api(req, res) {
   if (req.method === 'POST' && url.pathname === '/api/admin/ar-session') {
     if (!state.arAudio.enabled) return json(res, 400, { error: 'Ative o Áudio do AR antes de iniciar a fonte.' });
     const user = { id: crypto.randomUUID(), username: '', displayName: state.arAudio.name, roleId: 'ar-source', admin: false, sourceType: 'ar' };
-    const token = crypto.randomBytes(32).toString('hex');
-    sessions.set(token, { token, user, createdAt: Date.now() });
+    const token = createSession(user);
     return json(res, 200, { token, user, iceServers: config.iceServers });
   }
   if (req.method === 'POST' && url.pathname === '/api/admin/role') {
     const input = await body(req);
     const role = state.roles.find(item => item.id === input.id);
     if (!role) return json(res, 404, { error: 'Função não encontrada.' });
-    role.listen = state.channels.filter(channel => input.listen?.includes(channel.id)).map(channel => channel.id);
-    role.talk = state.channels.filter(channel => input.talk?.includes(channel.id)).map(channel => channel.id);
-    role.talkAll = Boolean(input.talkAll); saveState();
+    const listen = idList(input.listen), talk = idList(input.talk);
+    role.listen = state.channels.filter(channel => listen.includes(channel.id)).map(channel => channel.id);
+    role.talk = state.channels.filter(channel => talk.includes(channel.id)).map(channel => channel.id);
+    role.talkAll = Boolean(input.talkAll); saveState(); notifyConfigurationChanged();
     return json(res, 200, publicState());
   }
   if (req.method === 'POST' && url.pathname === '/api/admin/channel') {
@@ -261,16 +335,21 @@ async function api(req, res) {
 const server = http.createServer(async (req, res) => {
   try {
     if (req.url.startsWith('/api/')) return await api(req, res);
+    if (req.method !== 'GET' && req.method !== 'HEAD') return res.writeHead(405, securityHeaders).end();
     const file = safeFile(req.url);
-    if (!file) return res.writeHead(403).end('Acesso negado');
+    if (!file) return res.writeHead(403, securityHeaders).end('Acesso negado');
     fs.readFile(file, (error, data) => {
-      if (error) return res.writeHead(404).end('Arquivo não encontrado');
-      res.writeHead(200, { 'Content-Type': types[path.extname(file)] || 'application/octet-stream', 'Cache-Control': 'no-store' }); res.end(data);
+      if (error) return res.writeHead(404, securityHeaders).end('Arquivo não encontrado');
+      res.writeHead(200, { ...securityHeaders, 'Content-Type': types[path.extname(file)] || 'application/octet-stream', 'Cache-Control': 'no-store' }); res.end(req.method === 'HEAD' ? undefined : data);
     });
-  } catch (error) { json(res, 500, { error: 'Erro interno.' }); }
+  } catch (error) {
+    if (res.headersSent) return res.end();
+    if (error instanceof HttpError) { if (error.status === 413) res.setHeader('Connection', 'close'); return json(res, error.status, { error: error.message }); }
+    console.error(error); json(res, 500, { error: 'Erro interno.' });
+  }
 });
 
-const wss = new WebSocketServer({ server });
+const wss = new WebSocketServer({ server, maxPayload: 256 * 1024 });
 function send(ws, payload) { if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(payload)); }
 function profile(ws) {
   const role = state.roles.find(item => item.id === ws.user.roleId);
@@ -309,16 +388,19 @@ wss.on('connection', ws => {
   ws.id = crypto.randomUUID();
   ws.on('message', raw => {
     let message; try { message = JSON.parse(raw); } catch { return; }
+    if (!message || typeof message !== 'object') return;
     if (message.type === 'join') {
-      const session = sessions.get(message.token);
+      if (ws.user) return;
+      const session = sessions.get(String(message.token || ''));
       const user = session?.user;
       if (!user) return send(ws, { type: 'auth-error', message: 'Sessão inválida. Entre novamente.' });
+      session.lastSeen = Date.now(); ws.token = session.token;
       if (user.sourceType === 'ar') {
         for (const client of clients) if (client.user?.sourceType === 'ar') client.close(4001, 'Nova fonte do AR conectada.');
       }
       ws.user = user;
       const existing = memberList(); clients.add(ws);
-      send(ws, { type: 'joined', id: ws.id, peers: existing });
+      send(ws, { type: 'joined', id: ws.id, userId: user.id, peers: existing });
       broadcast({ type: 'members', members: memberList() });
       return;
     }
@@ -354,7 +436,11 @@ wss.on('connection', ws => {
       const target = [...clients].find(client => client.id === message.targetId);
       if (!target || target === ws) return send(ws, { type: 'call-status', status: 'unavailable', targetId: message.targetId });
       const previous = [...activeCalls.entries()].find(([, call]) => call.targetId === target.id);
-      if (previous) { clearTimeout(previous[1].timer); activeCalls.delete(previous[0]); }
+      if (previous) {
+        clearTimeout(previous[1].timer); activeCalls.delete(previous[0]);
+        const previousCaller = [...clients].find(client => client.id === previous[1].callerId);
+        if (previousCaller && previousCaller !== ws) send(previousCaller, { type: 'call-status', callId: previous[0], targetId: target.id, status: 'unavailable' });
+      }
       const callId = crypto.randomUUID();
       const timer = setTimeout(() => {
         const call = activeCalls.get(callId); if (!call) return;
@@ -405,6 +491,8 @@ wss.on('connection', ws => {
   ws.on('close', () => leave(ws)); ws.on('error', () => leave(ws));
 });
 
+const sessionSweep = setInterval(pruneSessions, 10 * 60 * 1000);
+sessionSweep.unref();
 const heartbeat = setInterval(() => {
   for (const client of wss.clients) {
     if (client.isAlive === false) { leave(client); client.terminate(); continue; }
@@ -412,7 +500,7 @@ const heartbeat = setInterval(() => {
   }
 }, 20000);
 wss.on('connection', client => { client.isAlive = true; client.on('pong', () => { client.isAlive = true; }); });
-server.on('close', () => { clearInterval(heartbeat); stopQuickTunnel(true); });
+server.on('close', () => { clearInterval(heartbeat); clearInterval(sessionSweep); stopQuickTunnel(true); });
 
 function localAddresses() {
   const addresses = [];
@@ -436,4 +524,12 @@ server.listen(PORT, HOST, () => {
   startQuickTunnel();
 });
 
-for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, () => { stopQuickTunnel(true); server.close(() => process.exit(0)); });
+function shutdown() {
+  stopQuickTunnel(true);
+  // server.close() espera todas as conexões terminarem; sem fechar os WebSockets o processo nunca encerrava.
+  for (const client of wss.clients) client.terminate();
+  wss.close();
+  server.close(() => process.exit(0));
+  setTimeout(() => process.exit(0), 3000).unref();
+}
+for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, shutdown);

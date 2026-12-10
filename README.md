@@ -22,7 +22,11 @@ Intercom de produção para TV, eventos e transmissões ao vivo. O sistema ofere
 3. O instalador baixa as dependências e tenta baixar o `cloudflared.exe` oficial.
 4. Abra o gerenciamento e copie o link HTTPS para os participantes.
 
-Gerenciamento inicial: usuário `admin`, senha `2468`. Altere essa credencial antes de qualquer implantação definitiva.
+Gerenciamento inicial: usuário `admin`, senha `2468`. Troque a senha no próprio gerenciamento (cartão **Senha do gerenciamento**) antes de qualquer implantação definitiva; o painel avisa enquanto a senha padrão estiver em uso.
+
+## App Android e iPhone
+
+O app nativo fica em [`mobile/`](mobile/README.md) e reaproveita a interface de `public/`. O GitHub Actions gera o APK de teste a cada push.
 
 ## Desenvolvimento
 
@@ -38,6 +42,7 @@ O servidor usa a porta `8080` por padrão. Variáveis disponíveis:
 - `HOST`: interface de escuta.
 - `DATA_DIR`: pasta externa para dados persistentes.
 - `CLOUDFLARED_PATH`: caminho alternativo do executável Cloudflare Tunnel.
+- `SESSION_TTL_HOURS`: horas até uma sessão sem uso expirar (padrão `24`).
 
 ## Dados persistentes
 
@@ -57,7 +62,8 @@ Edição profissional planejada com motor de áudio nativo, integração via Dan
 
 - O repositório não inclui a pasta `data`, tokens, logs ou credenciais operacionais.
 - O link `trycloudflare.com` é temporário e não substitui autenticação forte.
-- Para produção pela internet, o projeto ainda precisa de TURN, proteção de entrada e troca obrigatória da senha administrativa.
+- O login do gerenciamento bloqueia o IP por 10 minutos após 8 senhas erradas.
+- Para produção pela internet, o projeto ainda precisa de TURN e de isolamento real de áudio por canal (hoje o áudio de quem fala é enviado a todos os pares e silenciado no cliente).
 
 ## Licença
 

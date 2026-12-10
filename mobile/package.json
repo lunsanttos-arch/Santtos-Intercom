@@ -1,0 +1,31 @@
+{
+  "name": "santtos-intercom-mobile",
+  "version": "0.13.0",
+  "private": true,
+  "description": "App Android e iPhone do Santtos Intercom (Capacitor). Reaproveita a interface de public/.",
+  "scripts": {
+    "build": "node scripts/copy-web.js",
+    "sync": "npm run build && cap sync",
+    "assets": "capacitor-assets generate --iconBackgroundColor '#050a12' --splashBackgroundColor '#050a12' --iconBackgroundColorDark '#050a12' --splashBackgroundColorDark '#050a12'",
+    "android:debug": "npm run sync && cd android && ./gradlew assembleDebug",
+    "android:release": "npm run sync && cd android && ./gradlew bundleRelease",
+    "open:android": "cap open android",
+    "open:ios": "cap open ios"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "dependencies": {
+    "@capacitor-community/keep-awake": "^8.0.1",
+    "@capacitor/android": "^8.3.8",
+    "@capacitor/core": "^8.3.8",
+    "@capacitor/haptics": "^8.0.2",
+    "@capacitor/ios": "^8.3.8",
+    "@capacitor/splash-screen": "^8.0.2",
+    "@capawesome-team/capacitor-android-foreground-service": "^8.1.0"
+  },
+  "devDependencies": {
+    "@capacitor/assets": "^3.0.5",
+    "@capacitor/cli": "^8.3.8"
+  }
+}

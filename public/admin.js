@@ -23,6 +23,7 @@ async function login() {
   try {
     const data = await request('/api/admin/login', { method: 'POST', body: JSON.stringify({ username: $('#admin-username').value.trim(), password: $('#admin-password').value }) });
     adminToken = data.token; sessionStorage.setItem('santtos-admin-token', adminToken); $('#admin-password').value = '';
+    $('#default-password-warning').classList.toggle('hidden', !data.defaultPassword);
     await initialize();
   } catch (error) { $('#login-error').textContent = error.message; }
 }
@@ -200,3 +201,13 @@ $('#restart-tunnel').addEventListener('click', restartTunnel);
 $('#copy-tunnel-url').addEventListener('click', copyTunnelUrl);
 window.addEventListener('beforeunload', stopArSource);
 if (adminToken) initialize();
+
+$('#password-form').addEventListener('submit', async event => {
+  event.preventDefault(); $('#password-status').textContent = '';
+  try {
+    await request('/api/admin/password', { method: 'POST', body: JSON.stringify({ currentPassword: $('#current-password').value, newPassword: $('#new-password').value }) });
+    $('#current-password').value = ''; $('#new-password').value = '';
+    $('#default-password-warning').classList.add('hidden');
+    $('#password-status').textContent = 'Senha alterada com sucesso.';
+  } catch (error) { $('#password-status').textContent = error.message; }
+});
