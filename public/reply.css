@@ -1,0 +1,21 @@
+.reply-card{margin:18px 0;padding:18px;border-radius:16px;border:1px solid #f1a52c;background:linear-gradient(145deg,#38280d,#171708);text-align:center}
+.reply-card p{margin:0 0 12px;color:#ffd783;font-weight:700}
+.reply-card small{display:block;margin-top:9px;color:#b89d68}
+.reply-talk{width:100%;height:82px;background:linear-gradient(145deg,#ffb331,#c46a00);color:#161006}
+.member-buttons{margin-left:auto;display:flex;gap:7px}
+.grant-reply,.call-user{padding:8px 10px;background:#275d96;font-size:10px}
+.grant-reply.granted{background:#8b2b3f}
+.call-user{background:#176d54}
+.call-user.calling{background:#d88a17}
+.member span:nth-child(2){min-width:100px}
+.call-overlay{position:fixed;inset:0;z-index:1000;display:grid;place-items:center;padding:20px;background:rgba(2,7,14,.92);backdrop-filter:blur(12px)}
+.call-overlay.hidden{display:none}
+.call-panel{width:min(420px,100%);padding:34px 24px;border:1px solid #31577b;border-radius:26px;background:linear-gradient(160deg,#102947,#07111f);text-align:center;box-shadow:0 30px 90px #000}
+.call-pulse{width:92px;height:92px;margin:0 auto 28px;display:grid;place-items:center;border-radius:50%;background:#168aff;color:#fff;font-size:38px;font-weight:900;box-shadow:0 0 0 0 #168aff88;animation:callPulse 1.3s infinite}
+.call-panel h2{margin-bottom:8px}
+.call-panel>p:not(.eyebrow){color:#91a5bc}
+.call-actions{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin-top:30px}
+.decline-call{background:#bd1738}
+.accept-call{background:#118c5d}
+@keyframes callPulse{70%{box-shadow:0 0 0 24px #168aff00}100%{box-shadow:0 0 0 0 #168aff00}}
+@media(max-width:500px){.member{flex-wrap:wrap}.member-buttons{width:100%;margin-left:22px}.member-buttons button{flex:1}.call-panel{align-self:end;margin-bottom:16px}}

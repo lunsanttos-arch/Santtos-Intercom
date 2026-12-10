@@ -1,0 +1,17 @@
+{
+  "name": "santtos-intercom",
+  "version": "0.12.2",
+  "private": true,
+  "description": "Intercom de produção para Windows e dispositivos móveis, com canais, push-to-talk e acesso local ou HTTPS.",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "test": "node --check server.js && node --check public/app.js && node --check public/admin.js"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "dependencies": {
+    "ws": "8.21.3"
+  }
+}

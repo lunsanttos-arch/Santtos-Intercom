@@ -1,0 +1,62 @@
+SANTTOS INTERCOM 0.12.2 - REDE LOCAL E INTERNET
+
+NO COMPUTADOR SERVIDOR
+1. Extraia esta pasta em um local definitivo.
+2. Execute INSTALAR-SERVIDOR.bat.
+3. Aceite a permissao de administrador.
+4. O servidor sera iniciado e o Santtos Intercom abrira automaticamente.
+
+Se o cloudflared.exe nao estiver presente, o instalador tentara baixar
+automaticamente a versao oficial. O servidor local funciona mesmo sem o tunel.
+
+NOS OUTROS COMPUTADORES
+1. Copie esta mesma pasta.
+2. Execute SANTTOS-INTERCOM.bat.
+3. Informe o endereco mostrado na aba SERVIDOR do computador principal.
+
+O aplicativo abre diretamente na tela de cliente.
+O servidor funciona automaticamente em segundo plano.
+
+Gerenciamento: usuario admin / senha 2468.
+
+Para remover o servidor automatico, execute REMOVER-SERVIDOR.bat.
+Os usuarios administrativos e as permissoes ficam preservados na pasta data.
+
+CORRECAO 0.9.1
+- Impede mais de um controlador do aplicativo aberto ao mesmo tempo.
+- O monitor de chamadas nao abre novas janelas automaticamente.
+
+CORRECAO 0.9.2
+- Identifica somente a janela do perfil exclusivo do aplicativo.
+- Nao confunde abas comuns do Chrome ou Edge com o aplicativo.
+
+ALTERACAO 0.9.3
+- Removidas as abas Cliente e Servidor.
+- O login abre diretamente o console de comunicacao.
+
+NOVIDADE 0.10.0
+- Criacao, renomeacao e exclusao de canais pelo gerenciamento.
+- Exclusao remove de forma segura as permissoes relacionadas.
+
+CORRECAO 0.10.1
+- Impede o Safari do iPhone de selecionar o texto ou abrir o menu contextual
+  ao segurar os botoes de transmissao.
+- Atualiza automaticamente o cache da interface.
+
+NOVIDADE 0.11.0
+- Fonte configuravel de Audio do AR no gerenciamento.
+- Cada operador decide se deseja ouvir o Audio do AR.
+- Lista de conectados mostra funcao e salas de cada membro.
+
+NOVIDADE 0.12.0
+- Cloudflare Tunnel inicia automaticamente com o servidor.
+- Link HTTPS atual aparece dentro da area administrativa.
+- Botoes para copiar o link ou gerar um novo endereco.
+
+NOVIDADE 0.12.1
+- Cada participante controla individualmente o volume do Audio do AR.
+- O volume escolhido fica salvo no aparelho e nao altera os demais usuarios.
+
+CORRECAO 0.12.2
+- Controle individual de volume do AR compativel com o Safari do iPhone.
+- Volume inicial corrigido para 100% quando ainda nao existe preferencia salva.

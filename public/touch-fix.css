@@ -1,0 +1,11 @@
+/* Safari/iOS: manter o gesto pressionado exclusivo para push-to-talk. */
+.talk,
+.talk * {
+  -webkit-user-select: none !important;
+  user-select: none !important;
+  -webkit-touch-callout: none !important;
+  -webkit-tap-highlight-color: transparent;
+  touch-action: none;
+}
+
+.talk * { pointer-events: none; }

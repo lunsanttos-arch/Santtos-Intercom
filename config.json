@@ -1,0 +1,7 @@
+{
+  "stationName": "Santtos Intercom",
+  "channels": ["Geral", "Direção", "Câmeras", "Produção", "Repórteres"],
+  "pinSalt": "b1127564c9973dd5a70a4b287797092b",
+  "pinHash": "521bf5172360abe70486cca829d1c4a838888a85240bdd6f46b322a7d58e801dc37dbb3575d4978f71d05d6fd387ea7a3f91f4273afd867d1ca493826c894085",
+  "iceServers": [{ "urls": "stun:stun.l.google.com:19302" }]
+}

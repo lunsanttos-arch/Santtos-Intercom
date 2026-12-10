@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="theme-color" content="#07101e"><title>Santtos Intercom</title>
+  <link rel="manifest" href="/manifest.json"><link rel="stylesheet" href="/style.css"><link rel="stylesheet" href="/reply.css"><link rel="stylesheet" href="/touch-fix.css"><link rel="stylesheet" href="/ar.css">
+</head>
+<body><main>
+  <header><span class="live-dot"></span><strong>SANTTOS</strong> INTERCOM</header>
+  <section id="login" class="card">
+    <p class="eyebrow">COMUNICAÇÃO DE PRODUÇÃO</p><h1>Entrar no intercom</h1>
+    <label>Seu nome<input id="display-name" autocomplete="name" placeholder="Ex.: Luan"></label>
+    <label>Função<select id="role-select"><option value="">Carregando funções…</option></select></label>
+    <button id="login-button">ENTRAR</button><p id="login-error" class="error"></p>
+    <p class="tip">Não é necessário usar senha para entrar no intercom.</p>
+    <a class="management-login-button" href="/admin.html">ACESSAR GERENCIAMENTO</a>
+  </section>
+  <section id="console" class="hidden">
+    <div class="status-row"><div><p class="eyebrow">OPERADOR</p><h2 id="operator-name"></h2><p id="role-name" class="role"></p></div><button id="leave" class="secondary">Sair</button></div>
+    <div id="connection" class="connection">Conectando…</div>
+    <p class="eyebrow">CANAIS</p><div id="channel-grid" class="channel-grid"></div><div id="all-wrap"></div>
+    <div id="reply-wrap"></div>
+    <div id="ar-audio-wrap"></div>
+    <p class="hint">Segure o botão para falar. Retornos temporários são encerrados ao soltar.</p>
+    <div class="card members-card"><p class="eyebrow">CONECTADOS</p><div id="members"></div></div>
+  </section>
+</main>
+<section id="incoming-call" class="call-overlay hidden" role="dialog" aria-modal="true">
+  <div class="call-panel"><div class="call-pulse">S</div><p class="eyebrow">CHAMADA DE PRODUÇÃO</p><h2 id="call-name">Direção chamando</h2><p>Abra o intercom para receber as orientações.</p><div class="call-actions"><button id="decline-call" class="decline-call">RECUSAR</button><button id="accept-call" class="accept-call">ATENDER</button></div></div>
+</section>
+<script src="/app.js"></script></body></html>

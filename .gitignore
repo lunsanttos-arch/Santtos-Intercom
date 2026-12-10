@@ -1,0 +1,20 @@
+# Configuração e dados operacionais
+data/
+.env
+.env.*
+
+# Dependências e binários baixados
+node_modules/
+cloudflared.exe
+
+# Arquivos gerados na instalação
+windows-service/node-path.txt
+windows-client/server-url.txt
+*.log
+*.zip
+
+# Sistema operacional e editores
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
