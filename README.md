@@ -63,7 +63,9 @@ Edição profissional planejada com motor de áudio nativo, integração via Dan
 - O repositório não inclui a pasta `data`, tokens, logs ou credenciais operacionais.
 - O link `trycloudflare.com` é temporário e não substitui autenticação forte.
 - O login do gerenciamento bloqueia o IP por 10 minutos após 8 senhas erradas.
-- Para produção pela internet, o projeto ainda precisa de TURN e de isolamento real de áudio por canal (hoje o áudio de quem fala é enviado a todos os pares e silenciado no cliente).
+- Áudio isolado por canal: ao apertar o PTT, o servidor informa a quem fala quais conexões podem ouvir, e o aparelho só envia o microfone a elas (`RTCRtpSender.replaceTrack`). Quem não tem permissão não recebe nenhum pacote de áudio.
+- A fonte de Áudio do AR continua sendo enviada a todos os operadores (o botão OUVIR só controla a reprodução).
+- Para produção pela internet, o projeto ainda precisa de TURN. Com muitos participantes, a malha WebRTC (cada um conectado a todos) pesa; um SFU resolveria isso.
 
 ## Licença
 

@@ -148,3 +148,48 @@ test('SIGTERM encerra o processo mesmo com WebSocket aberto', async () => {
   assert.ok(Date.now() - started < 2500, 'deveria encerrar rapidamente');
   fs.rmSync(dir, { recursive: true, force: true });
 });
+
+test('isolamento: quem fala recebe só a lista de conexões autorizadas a ouvir', async () => {
+  const director = await join('Diretor', 'diretor');
+  const camera = await join('Câmera', 'camera');
+  const reporter = await join('Repórter', 'reporter');
+  const producer = await join('Produção', 'producao');
+  const targetsOf = msg => [...msg.targets].sort();
+
+  camera.send(JSON.stringify({ type: 'talking', channelId: 'cameras', active: true }));
+  let msg = await camera.next('talk-targets', m => m.channelId === 'cameras');
+  assert.deepStrictEqual(targetsOf(msg), [director.id].sort(), 'Câmeras: só o diretor ouve');
+
+  // Alguém que ouve Câmeras entra durante a fala: a lista é atualizada na hora.
+  const camera2 = await join('Câmera 2', 'camera');
+  msg = await camera.next('talk-targets', m => m.targets.includes(camera2.id));
+  assert.deepStrictEqual(targetsOf(msg), [director.id, camera2.id].sort());
+  camera2.close();
+  msg = await camera.next('talk-targets', m => !m.targets.includes(camera2.id));
+  assert.deepStrictEqual(targetsOf(msg), [director.id]);
+
+  camera.send(JSON.stringify({ type: 'talking', channelId: 'cameras', active: false }));
+  msg = await camera.next('talk-targets', m => m.channelId === null);
+  assert.deepStrictEqual(msg.targets, []);
+
+  // Canal sem permissão de fala: nenhum destinatário.
+  reporter.send(JSON.stringify({ type: 'talking', channelId: 'cameras', active: true }));
+  msg = await reporter.next('talk-targets');
+  assert.deepStrictEqual(msg.targets, []);
+
+  director.send(JSON.stringify({ type: 'talking', channelId: '__all__', active: true }));
+  msg = await director.next('talk-targets', m => m.channelId === '__all__');
+  assert.deepStrictEqual(targetsOf(msg), [camera.id, reporter.id, producer.id].sort());
+  director.send(JSON.stringify({ type: 'talking', channelId: '__all__', active: false }));
+
+  // Retorno: só o diretor que liberou ouve, e a revogação corta o envio.
+  director.send(JSON.stringify({ type: 'grant-reply', targetId: reporter.id }));
+  await reporter.next('reply-granted');
+  reporter.send(JSON.stringify({ type: 'talking', channelId: '__reply__', active: true }));
+  msg = await reporter.next('talk-targets', m => m.channelId === '__reply__');
+  assert.deepStrictEqual(msg.targets, [director.id]);
+  director.send(JSON.stringify({ type: 'revoke-reply', targetId: reporter.id }));
+  msg = await reporter.next('talk-targets', m => m.channelId === '__reply__' && m.targets.length === 0);
+  assert.deepStrictEqual(msg.targets, []);
+  for (const ws of [director, camera, reporter, producer]) ws.close();
+});

@@ -364,6 +364,27 @@ function profile(ws) {
 function memberList() { return [...clients].filter(client => client.user).map(profile); }
 function broadcast(payload, filter = () => true) { for (const client of clients) if (filter(client)) send(client, payload); }
 function permissions(user) { return state.roles.find(role => role.id === user.roleId) || { listen: [], talk: [], talkAll: false }; }
+// Isolamento de áudio: o servidor decide quais conexões podem ouvir quem está falando e
+// informa só ao remetente. O cliente envia a trilha do microfone apenas para esses pares
+// (RTCRtpSender.replaceTrack), então quem não tem permissão não recebe nenhum pacote de áudio.
+function hears(client, channelId) {
+  if (!client.user || client.user.sourceType === 'ar') return false;
+  const listener = permissions(client.user);
+  return channelId === '__all__' ? listener.listen.length > 0 : listener.listen.includes(channelId);
+}
+function talkTargets(ws) {
+  const channelId = ws.talkingOn;
+  if (!channelId) return [];
+  if (channelId === '__reply__') {
+    const grant = replyGrants.get(ws.id);
+    const director = grant && [...clients].find(client => client.id === grant.directorId);
+    return director ? [director.id] : [];
+  }
+  return [...clients].filter(client => client !== ws && hears(client, channelId)).map(client => client.id);
+}
+function sendTalkTargets(ws) { send(ws, { type: 'talk-targets', channelId: ws.talkingOn || null, targets: talkTargets(ws) }); }
+function refreshTalkTargets() { for (const client of clients) if (client.talkingOn) sendTalkTargets(client); }
+
 function leave(ws) {
   if (!clients.delete(ws)) return;
   for (const [targetId, grant] of replyGrants) {
@@ -381,7 +402,9 @@ function leave(ws) {
       clearTimeout(call.timer); activeCalls.delete(callId);
     }
   }
+  ws.talkingOn = null;
   broadcast({ type: 'peer-left', id: ws.id }); broadcast({ type: 'members', members: memberList() });
+  refreshTalkTargets();
 }
 
 wss.on('connection', ws => {
@@ -402,6 +425,7 @@ wss.on('connection', ws => {
       const existing = memberList(); clients.add(ws);
       send(ws, { type: 'joined', id: ws.id, userId: user.id, peers: existing });
       broadcast({ type: 'members', members: memberList() });
+      refreshTalkTargets();
       return;
     }
     if (!ws.user) return;
@@ -427,6 +451,7 @@ wss.on('connection', ws => {
         if (target) send(target, { type: 'reply-revoked' });
         replyGrants.delete(message.targetId);
         send(ws, { type: 'reply-grant-status', targetId: message.targetId, active: false });
+        refreshTalkTargets();
       }
       return;
     }
@@ -470,6 +495,8 @@ wss.on('connection', ws => {
         const grant = replyGrants.get(ws.id);
         if (!grant) return send(ws, { type: 'permission-error', message: 'O retorno não está liberado.' });
         const director = [...clients].find(client => client.id === grant.directorId);
+        ws.talkingOn = message.active ? channelId : null;
+        sendTalkTargets(ws);
         if (director) send(director, { type: 'talking', id: ws.id, active: Boolean(message.active), channelId });
         send(ws, { type: 'talking', id: ws.id, active: Boolean(message.active), channelId });
         if (!message.active && grant.mode === 'once') {
@@ -480,12 +507,10 @@ wss.on('connection', ws => {
         return;
       }
       const allowed = channelId === '__all__' ? role.talkAll : role.talk.includes(channelId);
-      if (!allowed) return send(ws, { type: 'permission-error', message: 'Você não pode falar nesse canal.' });
-      broadcast({ type: 'talking', id: ws.id, active: Boolean(message.active), channelId }, client => {
-        if (client === ws) return true;
-        const listener = permissions(client.user);
-        return channelId === '__all__' ? listener.listen.length > 0 : listener.listen.includes(channelId);
-      });
+      if (!allowed) { ws.talkingOn = null; sendTalkTargets(ws); return send(ws, { type: 'permission-error', message: 'Você não pode falar nesse canal.' }); }
+      ws.talkingOn = message.active ? channelId : null;
+      sendTalkTargets(ws);
+      broadcast({ type: 'talking', id: ws.id, active: Boolean(message.active), channelId }, client => client === ws || hears(client, channelId));
     }
   });
   ws.on('close', () => leave(ws)); ws.on('error', () => leave(ws));

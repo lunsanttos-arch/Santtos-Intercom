@@ -5,6 +5,8 @@ const activeTalks = new Map();
 const replyGrants = new Set();
 const memberProfiles = new Map();
 const arAudioNodes = new Map();
+// Conexões que o servidor autorizou a ouvir minha fala atual. O microfone só é enviado a elas.
+let talkTargets = new Set();
 let socket, stream, session, reconnectTimer, replyGranted = false, incomingCall = null, selfId = null, loggingIn = false;
 let reconnectDelay = 1000;
 let listenAr = localStorage.getItem('santtos-listen-ar') === 'true';
@@ -212,8 +214,19 @@ function setTalking(channelId, active, button) {
     return;
   }
   stream.getAudioTracks().forEach(track => { track.enabled = active; });
+  // Ao soltar, para de enviar na hora; ao apertar, espera a lista de destinatários do servidor.
+  if (!active) { talkTargets = new Set(); applyTalkTargets(); }
   Native.talkFeedback(active);
   socket.send(JSON.stringify({ type: 'talking', channelId, active }));
+}
+
+function applyTalkTargets() {
+  const micTrack = stream?.getAudioTracks()[0] || null;
+  for (const [id, pc] of peers) {
+    const sender = pc.santtosSender; if (!sender) continue;
+    const wanted = talkTargets.has(id) ? micTrack : null;
+    if (sender.track !== wanted) sender.replaceTrack(wanted).catch(error => console.warn('Falha ao direcionar o áudio', error));
+  }
 }
 
 function stopAllTalking() { document.querySelectorAll('.talk.active').forEach(button => button.stopTalking ? button.stopTalking() : setTalking(button.dataset.channel, false, button)); }
@@ -223,7 +236,7 @@ function setConnection(text, online) { $('#connection').textContent = text; $('#
 function closeSocket() {
   clearTimeout(reconnectTimer);
   if (socket) { socket.onclose = null; socket.onmessage = null; try { socket.close(); } catch {} }
-  socket = null; peers.forEach((_, id) => removePeer(id, false)); selfId = null;
+  socket = null; peers.forEach((_, id) => removePeer(id, false)); selfId = null; talkTargets = new Set();
 }
 
 function connect() {
@@ -243,6 +256,7 @@ function connect() {
     if (message.type === 'members') { memberProfiles.clear(); message.members.forEach(member => memberProfiles.set(member.id, member)); renderMembers(message.members); renderArControl(); renderTalkingNow(); }
     if (message.type === 'peer-left') removePeer(message.id);
     if (message.type === 'talking') handleTalking(message);
+    if (message.type === 'talk-targets') { talkTargets = new Set(message.targets || []); applyTalkTargets(); }
     if (message.type === 'reply-granted') { replyGranted = true; renderReplyButton(message.directorName); playAlert(); Native.alertFeedback(); }
     if (message.type === 'reply-revoked') { replyGranted = false; renderReplyButton(); }
     if (message.type === 'reply-grant-status') { message.active ? replyGrants.add(message.targetId) : replyGrants.delete(message.targetId); renderLastMembers(); }
@@ -255,7 +269,7 @@ function connect() {
   };
   ws.onclose = () => {
     if (ws !== socket) return;
-    stopAllTalking(); peers.forEach((_, id) => removePeer(id, false)); selfId = null;
+    stopAllTalking(); peers.forEach((_, id) => removePeer(id, false)); selfId = null; talkTargets = new Set();
     setConnection('Reconectando…', false);
     if (session) { reconnectTimer = setTimeout(connect, reconnectDelay); reconnectDelay = Math.min(reconnectDelay * 2, 10000); }
   };
@@ -311,13 +325,19 @@ function signal(target, data) { if (socket?.readyState === WebSocket.OPEN) socke
 
 function createPeer(id, initiator) {
   peers.get(id)?.close();
-  const pc = new RTCPeerConnection({ iceServers: session.iceServers }); peers.set(id, pc); stream.getTracks().forEach(track => pc.addTrack(track, stream));
+  const pc = new RTCPeerConnection({ iceServers: session.iceServers }); peers.set(id, pc);
+  // addTrack mantém a associação ao stream na negociação; logo em seguida o envio é desligado
+  // (replaceTrack(null)) e só é religado para os pares autorizados pelo servidor.
+  const micTrack = stream.getAudioTracks()[0];
+  pc.santtosSender = pc.addTrack(micTrack, stream);
+  pc.santtosSender.replaceTrack(talkTargets.has(id) ? micTrack : null).catch(() => {});
   pc.onicecandidate = event => event.candidate && signal(id, { candidate: event.candidate });
   pc.ontrack = event => {
     let audio = document.getElementById(`audio-${id}`); const isAr = memberProfiles.get(id)?.sourceType === 'ar';
     if (!audio) { audio = document.createElement('audio'); audio.id = `audio-${id}`; audio.autoplay = true; audio.setAttribute('playsinline', ''); audio.muted = isAr ? true : !activeTalks.has(id); document.body.append(audio); }
-    audio.srcObject = event.streams[0];
-    if (isAr) connectArAudio(id, event.streams[0]).then(applyArPreference); else audio.play().catch(() => {});
+    const remoteStream = event.streams[0] || new MediaStream([event.track]);
+    audio.srcObject = remoteStream;
+    if (isAr) connectArAudio(id, remoteStream).then(applyArPreference); else audio.play().catch(() => {});
   };
   pc.onconnectionstatechange = () => { if (pc.connectionState === 'failed' && initiator && peers.get(id) === pc) pc.restartIce?.(); };
   if (initiator) pc.createOffer().then(offer => pc.setLocalDescription(offer)).then(() => signal(id, { description: pc.localDescription })).catch(error => console.warn('Falha ao criar oferta', error));
