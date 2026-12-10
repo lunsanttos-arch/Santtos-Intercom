@@ -104,7 +104,7 @@ async function saveArSettings(showMessage = true) {
 async function loadArDevices() {
   const select = $('#ar-device');
   try {
-    select.innerHTML = '<option>Solicitando acesso…</option>';
+    select.innerHTML = '<option value="">Solicitando acesso…</option>';
     const permissionStream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
     permissionStream.getTracks().forEach(track => track.stop());
     const devices = (await navigator.mediaDevices.enumerateDevices()).filter(device => device.kind === 'audioinput');
@@ -144,7 +144,13 @@ async function startArSource() {
       }
     };
     arSocket.onclose = () => { if (arSocket === sourceSocket && arStream) $('#ar-status').textContent = 'Fonte desconectada. Clique em iniciar novamente.'; };
-  } catch (error) { stopArSource(); $('#ar-status').textContent = error.message || 'Não foi possível iniciar o Áudio do AR.'; status($('#ar-status').textContent, true); }
+  } catch (error) {
+    stopArSource();
+    const message = error.name === 'OverconstrainedError' || error.name === 'NotFoundError'
+      ? 'A entrada escolhida não está disponível. Clique em CARREGAR ENTRADAS e escolha de novo.'
+      : error.name === 'NotAllowedError' ? 'Autorize o acesso ao áudio para iniciar a fonte.' : error.message || 'Não foi possível iniciar o Áudio do AR.';
+    $('#ar-status').textContent = message; status(message, true);
+  }
 }
 
 function stopArSource() {
