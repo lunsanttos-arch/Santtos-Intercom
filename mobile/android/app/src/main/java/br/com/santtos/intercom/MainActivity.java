@@ -6,7 +6,11 @@ import android.media.AudioDeviceInfo;
 import android.media.AudioManager;
 import android.os.Build;
 import android.os.Bundle;
+import android.util.Log;
+import android.webkit.RenderProcessGoneDetail;
+import android.webkit.WebView;
 import com.getcapacitor.BridgeActivity;
+import com.getcapacitor.WebViewListener;
 
 /**
  * Intercom: o áudio sai pelo alto-falante (e não pelo fone de ouvido do aparelho, que deixa o
@@ -30,6 +34,18 @@ public class MainActivity extends BridgeActivity {
         audioManager = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
         setVolumeControlStream(AudioManager.STREAM_VOICE_CALL);
         if (audioManager != null) audioManager.registerAudioDeviceCallback(deviceCallback, null);
+        // Se o Android encerrar o processo do WebView (falta de memória, por exemplo), reabre a tela
+        // em vez de fechar o app inteiro. O intercom reconecta sozinho ao recarregar.
+        if (bridge != null) {
+            bridge.addWebViewListener(new WebViewListener() {
+                @Override
+                public boolean onRenderProcessGone(WebView webView, RenderProcessGoneDetail detail) {
+                    Log.w("SanttosIntercom", "WebView encerrado (crash=" + detail.didCrash() + "); recriando a tela.");
+                    runOnUiThread(MainActivity.this::recreate);
+                    return true;
+                }
+            });
+        }
     }
 
     @Override

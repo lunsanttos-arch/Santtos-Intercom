@@ -281,7 +281,7 @@ async function api(req, res) {
     // Diagnóstico: para cada fonte de áudio ativa, quem o servidor de mídia libera para ouvir.
     const routing = [...clients].filter(client => client.talkingOn || client.user.sourceType === 'ar')
       .map(client => ({ id: client.id, name: client.user.displayName, channelId: client.talkingOn || 'ar', listeners: [...desiredListeners(client.id)] }));
-    return json(res, 200, { routing, flows: media.flows() });
+    return json(res, 200, { routing, flows: media.flows(), peers: await media.peerStats() });
   }
   if (req.method === 'POST' && url.pathname === '/api/admin/tunnel/restart') {
     startQuickTunnel(); return json(res, 202, tunnelState);

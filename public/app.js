@@ -52,6 +52,7 @@ async function login() {
     if (!stream) await openMicrophone();
     const data = await requestJson('/api/login', { method: 'POST', body: JSON.stringify({ displayName, roleId }) });
     localStorage.setItem('santtos-name', displayName); localStorage.setItem('santtos-role', roleId);
+    if (Native.native) localStorage.setItem('santtos-auto-enter', '1');
     session = data; await enableNotifications(); showConsole(); connect(); Native.sessionStarted();
   } catch (error) {
     $('#login-error').textContent = error.message || 'Não foi possível entrar.';
@@ -97,6 +98,10 @@ async function initializeLogin() {
     if (!Native.serverUrl()) { $('#role-select').innerHTML = '<option value="">Informe o servidor acima</option>'; return; }
   }
   await loadRoles();
+  // App: se o Android reiniciou o app ou a tela enquanto a pessoa estava no intercom, entra de novo sozinho.
+  if (Native.native && localStorage.getItem('santtos-auto-enter') === '1' && $('#display-name').value.trim().length >= 2 && $('#role-select').value) {
+    showToast('Reconectando ao intercom…'); login();
+  }
 }
 
 async function loadRoles() {
@@ -401,6 +406,7 @@ function renderMembers(members) {
 
 function logout() {
   const token = session?.token; session = null;
+  localStorage.removeItem('santtos-auto-enter');
   if (token) fetch(apiUrl('/api/logout'), { method: 'POST', headers: { Authorization: `Bearer ${token}` }, keepalive: true }).catch(() => {});
   closeSocket(); stream?.getTracks().forEach(track => track.stop()); Native.sessionEnded();
   location.reload();

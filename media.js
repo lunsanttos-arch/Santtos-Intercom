@@ -181,6 +181,20 @@ class MediaServer {
     }
   }
 
+  // Diagnóstico por participante: estado das conexões de áudio e bytes enviados ao servidor.
+  async peerStats() {
+    const list = [];
+    for (const [id, state] of this.peers) {
+      const transports = [...state.transports.values()];
+      const send = transports.find(item => item.appData.direction === 'send');
+      const recv = transports.find(item => item.appData.direction === 'recv');
+      let producerBytes = 0;
+      try { for (const stat of (state.producer && !state.producer.closed) ? await state.producer.getStats() : []) producerBytes += stat.byteCount || 0; } catch {}
+      list.push({ id, name: state.ws.user?.displayName, sendIce: send?.iceState || 'none', recvIce: recv?.iceState || 'none', sendDtls: send?.dtlsState || 'none', producing: Boolean(state.producer && !state.producer.closed), producerBytes, consumers: state.consumers.size });
+    }
+    return list;
+  }
+
   // Para testes e diagnóstico: quem está recebendo áudio de quem agora.
   flows() {
     const list = [];
