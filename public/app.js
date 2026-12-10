@@ -1,12 +1,11 @@
 const $ = selector => document.querySelector(selector);
 const Native = window.SanttosNative || { native: false, serverUrl: () => '', setServerUrl: value => value, sessionStarted() {}, sessionEnded() {}, talkFeedback() {}, alertFeedback() {}, resumeWakeLock() {} };
-const peers = new Map();
 const activeTalks = new Map();
 const replyGrants = new Set();
 const memberProfiles = new Map();
 const arAudioNodes = new Map();
-// Conexões que o servidor autorizou a ouvir minha fala atual. O microfone só é enviado a elas.
-let talkTargets = new Set();
+// Servidor de mídia central (SFU): o microfone vai uma vez ao servidor, que encaminha só a quem pode ouvir.
+let media = null;
 let socket, stream, session, reconnectTimer, replyGranted = false, incomingCall = null, selfId = null, loggingIn = false;
 let reconnectDelay = 1000;
 let listenAr = localStorage.getItem('santtos-listen-ar') === 'true';
@@ -140,7 +139,7 @@ function renderArControl() {
   if (!session?.arAudio?.enabled) { wrap.innerHTML = ''; applyArPreference(); return; }
   const sourceOnline = [...memberProfiles.values()].some(member => member.sourceType === 'ar');
   wrap.innerHTML = `<div class="ar-listen-card"><span class="ar-source-info"><strong>${escapeHtml(session.arAudio.name)}</strong><small>${sourceOnline ? 'Fonte conectada' : 'Aguardando fonte no gerenciamento'}</small></span><div class="ar-controls"><label class="ar-check"><input id="listen-ar" type="checkbox" ${listenAr ? 'checked' : ''}><b>OUVIR</b></label><label class="ar-volume"><span>VOLUME <output id="ar-volume-value">${Math.round(arVolume)}%</output></span><input id="ar-volume" type="range" min="0" max="100" step="5" value="${arVolume}" aria-label="Volume individual do Áudio do AR"></label></div></div>`;
-  $('#listen-ar').addEventListener('change', event => { listenAr = event.target.checked; localStorage.setItem('santtos-listen-ar', String(listenAr)); applyArPreference(); });
+  $('#listen-ar').addEventListener('change', event => { listenAr = event.target.checked; localStorage.setItem('santtos-listen-ar', String(listenAr)); sendArListen(); applyArPreference(); });
   $('#ar-volume').addEventListener('input', event => {
     arVolume = Number(event.target.value);
     $('#ar-volume-value').textContent = `${Math.round(arVolume)}%`;
@@ -213,21 +212,13 @@ function setTalking(channelId, active, button) {
     if (active) { showToast('Sem conexão com o servidor.'); button?.classList.remove('active'); }
     return;
   }
+  media?.setTalking(active);
   stream.getAudioTracks().forEach(track => { track.enabled = active; });
-  // Ao soltar, para de enviar na hora; ao apertar, espera a lista de destinatários do servidor.
-  if (!active) { talkTargets = new Set(); applyTalkTargets(); }
   Native.talkFeedback(active);
   socket.send(JSON.stringify({ type: 'talking', channelId, active }));
 }
 
-function applyTalkTargets() {
-  const micTrack = stream?.getAudioTracks()[0] || null;
-  for (const [id, pc] of peers) {
-    const sender = pc.santtosSender; if (!sender) continue;
-    const wanted = talkTargets.has(id) ? micTrack : null;
-    if (sender.track !== wanted) sender.replaceTrack(wanted).catch(error => console.warn('Falha ao direcionar o áudio', error));
-  }
-}
+function sendArListen() { if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type: 'ar-listen', enabled: Boolean(listenAr && session?.arAudio?.enabled) })); }
 
 function stopAllTalking() { document.querySelectorAll('.talk.active').forEach(button => button.stopTalking ? button.stopTalking() : setTalking(button.dataset.channel, false, button)); }
 
@@ -236,7 +227,46 @@ function setConnection(text, online) { $('#connection').textContent = text; $('#
 function closeSocket() {
   clearTimeout(reconnectTimer);
   if (socket) { socket.onclose = null; socket.onmessage = null; try { socket.close(); } catch {} }
-  socket = null; peers.forEach((_, id) => removePeer(id, false)); selfId = null; talkTargets = new Set();
+  socket = null; closeMedia(); selfId = null;
+}
+
+function closeMedia() {
+  media?.close(); media = null;
+  document.querySelectorAll('audio[id^="audio-"]').forEach(audio => audio.remove());
+  for (const node of arAudioNodes.values()) { node.source.disconnect(); node.gain.disconnect(); }
+  arAudioNodes.clear();
+}
+
+async function startMedia(ws, rtpCapabilities) {
+  closeMedia();
+  const instance = new window.SanttosMedia({
+    send: payload => ws.send(JSON.stringify(payload)),
+    onTrack: attachRemoteTrack,
+    onTrackEnded: detachRemoteTrack,
+    onState: (direction, state) => { if (state === 'failed' && ws === socket) { setConnection('Sem áudio — reconectando…', false); try { ws.close(); } catch {} } }
+  });
+  media = instance;
+  try {
+    await instance.start(rtpCapabilities, { track: stream.getAudioTracks()[0], receive: true, paused: true });
+    if (media === instance && ws === socket) setConnection('Conectado', true);
+  } catch (error) {
+    console.warn('Falha no servidor de mídia', error);
+    if (media === instance) { setConnection('Sem áudio', false); showToast(`Áudio indisponível: ${error.message}`); }
+  }
+}
+
+function attachRemoteTrack(id, track, sourceType) {
+  let audio = document.getElementById(`audio-${id}`);
+  if (!audio) { audio = document.createElement('audio'); audio.id = `audio-${id}`; audio.autoplay = true; audio.setAttribute('playsinline', ''); document.body.append(audio); }
+  const remoteStream = new MediaStream([track]);
+  audio.srcObject = remoteStream;
+  if (sourceType === 'ar') { audio.muted = true; connectArAudio(id, remoteStream).then(applyArPreference); }
+  else { audio.muted = false; audio.play().catch(() => {}); }
+}
+
+function detachRemoteTrack(id) {
+  const arNode = arAudioNodes.get(id); arNode?.source.disconnect(); arNode?.gain.disconnect(); arAudioNodes.delete(id);
+  document.getElementById(`audio-${id}`)?.remove();
 }
 
 function connect() {
@@ -246,17 +276,19 @@ function connect() {
   ws.onopen = () => ws.send(JSON.stringify({ type: 'join', token: session.token }));
   ws.onmessage = async event => {
     let message; try { message = JSON.parse(event.data); } catch { return; }
+    if (ws !== socket) return;
+    if (media?.handleMessage(message)) return;
     if (message.type === 'auth-error') return relogin();
     if (message.type === 'joined') {
       selfId = message.id; reconnectDelay = 1000;
-      message.peers.forEach(peer => { memberProfiles.set(peer.id, peer); createPeer(peer.id, true); });
-      setConnection('Conectado', true);
+      message.peers.forEach(peer => memberProfiles.set(peer.id, peer));
+      setConnection('Conectando áudio…', false);
+      sendArListen();
+      startMedia(ws, message.rtpCapabilities);
     }
-    if (message.type === 'signal') await handleSignal(message).catch(error => console.warn('Falha de sinalização', error));
     if (message.type === 'members') { memberProfiles.clear(); message.members.forEach(member => memberProfiles.set(member.id, member)); renderMembers(message.members); renderArControl(); renderTalkingNow(); }
     if (message.type === 'peer-left') removePeer(message.id);
     if (message.type === 'talking') handleTalking(message);
-    if (message.type === 'talk-targets') { talkTargets = new Set(message.targets || []); applyTalkTargets(); }
     if (message.type === 'reply-granted') { replyGranted = true; renderReplyButton(message.directorName); playAlert(); Native.alertFeedback(); }
     if (message.type === 'reply-revoked') { replyGranted = false; renderReplyButton(); }
     if (message.type === 'reply-grant-status') { message.active ? replyGrants.add(message.targetId) : replyGrants.delete(message.targetId); renderLastMembers(); }
@@ -265,11 +297,11 @@ function connect() {
     if (message.type === 'call-status') handleCallStatus(message);
     if (message.type === 'permission-error') showToast(message.message);
     if (message.type === 'configuration-updated') { showToast('Configuração atualizada pelo gerenciamento.'); relogin(); }
-    if (message.type === 'ar-audio-configuration') { session.arAudio = message.arAudio; renderArControl(); }
+    if (message.type === 'ar-audio-configuration') { session.arAudio = message.arAudio; renderArControl(); sendArListen(); }
   };
   ws.onclose = () => {
     if (ws !== socket) return;
-    stopAllTalking(); peers.forEach((_, id) => removePeer(id, false)); selfId = null; talkTargets = new Set();
+    stopAllTalking(); closeMedia(); selfId = null;
     setConnection('Reconectando…', false);
     if (session) { reconnectTimer = setTimeout(connect, reconnectDelay); reconnectDelay = Math.min(reconnectDelay * 2, 10000); }
   };
@@ -321,43 +353,11 @@ function showToast(text) {
   toast.textContent = text; toast.classList.add('show'); clearTimeout(toastTimer); toastTimer = setTimeout(() => toast.classList.remove('show'), 3200);
 }
 
-function signal(target, data) { if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type: 'signal', target, data })); }
-
-function createPeer(id, initiator) {
-  peers.get(id)?.close();
-  const pc = new RTCPeerConnection({ iceServers: session.iceServers }); peers.set(id, pc);
-  // addTrack mantém a associação ao stream na negociação; logo em seguida o envio é desligado
-  // (replaceTrack(null)) e só é religado para os pares autorizados pelo servidor.
-  const micTrack = stream.getAudioTracks()[0];
-  pc.santtosSender = pc.addTrack(micTrack, stream);
-  pc.santtosSender.replaceTrack(talkTargets.has(id) ? micTrack : null).catch(() => {});
-  pc.onicecandidate = event => event.candidate && signal(id, { candidate: event.candidate });
-  pc.ontrack = event => {
-    let audio = document.getElementById(`audio-${id}`); const isAr = memberProfiles.get(id)?.sourceType === 'ar';
-    if (!audio) { audio = document.createElement('audio'); audio.id = `audio-${id}`; audio.autoplay = true; audio.setAttribute('playsinline', ''); audio.muted = isAr ? true : !activeTalks.has(id); document.body.append(audio); }
-    const remoteStream = event.streams[0] || new MediaStream([event.track]);
-    audio.srcObject = remoteStream;
-    if (isAr) connectArAudio(id, remoteStream).then(applyArPreference); else audio.play().catch(() => {});
-  };
-  pc.onconnectionstatechange = () => { if (pc.connectionState === 'failed' && initiator && peers.get(id) === pc) pc.restartIce?.(); };
-  if (initiator) pc.createOffer().then(offer => pc.setLocalDescription(offer)).then(() => signal(id, { description: pc.localDescription })).catch(error => console.warn('Falha ao criar oferta', error));
-  return pc;
-}
-
-async function handleSignal(message) {
-  const data = message.data || {};
-  let pc = peers.get(message.from);
-  if (!pc || (data.description?.type === 'offer' && pc.signalingState !== 'stable')) pc = createPeer(message.from, false);
-  if (data.description) {
-    await pc.setRemoteDescription(data.description);
-    if (data.description.type === 'offer') { await pc.setLocalDescription(await pc.createAnswer()); signal(message.from, { description: pc.localDescription }); }
-  } else if (data.candidate) await pc.addIceCandidate(data.candidate).catch(() => {});
-}
-
 function handleTalking(message) {
   if (message.active) activeTalks.set(message.id, message.channelId); else activeTalks.delete(message.id);
+  // O servidor só libera o áudio para quem pode ouvir; aqui apenas garantimos a reprodução (iOS).
   const audio = document.getElementById(`audio-${message.id}`);
-  if (audio && memberProfiles.get(message.id)?.sourceType !== 'ar') { audio.muted = !message.active; if (message.active) audio.play().catch(() => {}); }
+  if (audio && message.active) audio.play().catch(() => {});
   document.querySelector(`[data-id="${CSS.escape(message.id)}"]`)?.classList.toggle('talking', message.active);
   renderTalkingNow();
 }
@@ -374,12 +374,10 @@ function renderTalkingNow() {
   $('#talking-now').classList.toggle('active', items.length > 0);
 }
 
-function removePeer(id, removeProfile = true) {
-  peers.get(id)?.close(); peers.delete(id); activeTalks.delete(id); replyGrants.delete(id);
-  if (removeProfile) memberProfiles.delete(id);
-  const arNode = arAudioNodes.get(id); arNode?.source.disconnect(); arNode?.gain.disconnect(); arAudioNodes.delete(id);
-  document.getElementById(`audio-${id}`)?.remove();
-  if (removeProfile) { renderArControl(); renderTalkingNow(); }
+function removePeer(id) {
+  activeTalks.delete(id); replyGrants.delete(id); memberProfiles.delete(id);
+  detachRemoteTrack(id);
+  renderArControl(); renderTalkingNow();
 }
 
 let lastMembers = [];
@@ -416,6 +414,12 @@ $('#server-url').addEventListener('change', event => {
   const url = Native.setServerUrl(event.target.value);
   if (!url) { $('#login-error').textContent = 'Endereço inválido. Exemplo: https://xxxx.trycloudflare.com'; return; }
   event.target.value = url; $('#role-select').innerHTML = '<option value="">Carregando funções…</option>'; loadRoles();
+});
+window.addEventListener('santtos-server-changed', event => {
+  if (session) { showToast('Servidor alterado. Saia e entre novamente para usar o novo endereço.'); return; }
+  $('#server-url').value = event.detail; $('#login-error').textContent = '';
+  $('#role-select').innerHTML = '<option value="">Carregando funções…</option>'; loadRoles();
+  showToast('Servidor configurado pelo QR code.');
 });
 window.addEventListener('blur', stopAllTalking);
 // Celulares suspendem a página em segundo plano: ao voltar, reconecta na hora e retoma o áudio.

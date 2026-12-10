@@ -13,6 +13,7 @@
   const KeepAwake = plugin('KeepAwake');
   const Haptics = plugin('Haptics');
   const ForegroundService = platform === 'android' ? plugin('ForegroundService') : null;
+  const App = plugin('App');
   const SERVER_KEY = 'santtos-server-url';
   let wakeLock = null;
 
@@ -26,6 +27,21 @@
     if (!text) return '';
     if (!/^https?:\/\//i.test(text)) text = `${/^(\d{1,3}\.){3}\d{1,3}(:\d+)?$|^localhost/i.test(text) ? 'http' : 'https'}://${text}`;
     try { const url = new URL(text); return `${url.protocol}//${url.host}`; } catch { return ''; }
+  }
+
+  // QR code do gerenciamento: santtos-intercom://connect?server=https://xxxx.trycloudflare.com
+  function handleOpenUrl(url) {
+    try {
+      const parsed = new URL(url);
+      const server = normalizeServerUrl(parsed.searchParams.get('server'));
+      if (!server) return;
+      localStorage.setItem(SERVER_KEY, server);
+      window.dispatchEvent(new CustomEvent('santtos-server-changed', { detail: server }));
+    } catch {}
+  }
+  if (App) {
+    App.addListener('appUrlOpen', event => handleOpenUrl(event.url)).catch?.(() => {});
+    App.getLaunchUrl?.().then(result => result?.url && handleOpenUrl(result.url)).catch(() => {});
   }
 
   window.SanttosNative = {

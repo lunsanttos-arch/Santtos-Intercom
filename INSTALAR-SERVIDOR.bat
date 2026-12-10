@@ -1,6 +1,8 @@
 @echo off
 cd /d "%~dp0"
-if not exist "%~dp0node_modules\ws\index.js" (
+if not exist "%~dp0node_modules\mediasoup\worker\out\Release\mediasoup-worker.exe" set SANTTOS_REINSTALL=1
+if not exist "%~dp0node_modules\ws\index.js" set SANTTOS_REINSTALL=1
+if defined SANTTOS_REINSTALL (
   echo Instalando dependencias do servidor...
   call npm install --omit=dev
   if errorlevel 1 (

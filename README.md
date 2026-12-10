@@ -17,7 +17,7 @@ Intercom de produção para TV, eventos e transmissões ao vivo. O sistema ofere
 
 ## Instalação no Windows
 
-1. Instale o Node.js LTS.
+1. Instale o Node.js 22 LTS ou mais novo.
 2. Execute `INSTALAR-SERVIDOR.bat` como administrador.
 3. O instalador baixa as dependências e tenta baixar o `cloudflared.exe` oficial.
 4. Abra o gerenciamento e copie o link HTTPS para os participantes.
@@ -43,6 +43,24 @@ O servidor usa a porta `8080` por padrão. Variáveis disponíveis:
 - `DATA_DIR`: pasta externa para dados persistentes.
 - `CLOUDFLARED_PATH`: caminho alternativo do executável Cloudflare Tunnel.
 - `SESSION_TTL_HOURS`: horas até uma sessão sem uso expirar (padrão `24`).
+- `MEDIA_PORT`: porta UDP/TCP do servidor de mídia na rede local (padrão `40000`).
+- `MEDIA_PUBLIC_PORT`: porta UDP/TCP anunciada com o IP público, para acesso pela internet (padrão `40001`).
+- `MEDIA_PUBLIC_IP`: IP público a anunciar (padrão: detectado por STUN). `MEDIA_DISABLE_PUBLIC=1` desliga.
+- `MEDIA_LAN_IPS`: lista de IPs locais a usar (padrão: todos os IPv4 da máquina).
+
+## Servidor de mídia (áudio)
+
+O áudio passa por um servidor de mídia central (SFU, com [mediasoup](https://mediasoup.org)) que roda
+dentro do próprio servidor. Cada participante envia o microfone uma vez e recebe por uma única
+conexão, então o consumo no celular não cresce com o número de pessoas. O servidor só encaminha
+cada fala para quem tem permissão de ouvir aquele canal.
+
+- **Rede local:** funciona sozinho (o instalador libera as portas 40000-40001 no firewall do Windows).
+- **Internet (link HTTPS do túnel):** o túnel leva só a interface; o áudio precisa chegar ao PC.
+  Encaminhe a porta **40001 UDP e TCP** do roteador para o PC do servidor, ou use uma VPN como o
+  Tailscale. O gerenciamento mostra o IP público detectado.
+
+Teste ponta a ponta com navegadores reais (precisa do Playwright): `npm run test:e2e -- http://localhost:8080`.
 
 ## Dados persistentes
 
@@ -63,9 +81,8 @@ Edição profissional planejada com motor de áudio nativo, integração via Dan
 - O repositório não inclui a pasta `data`, tokens, logs ou credenciais operacionais.
 - O link `trycloudflare.com` é temporário e não substitui autenticação forte.
 - O login do gerenciamento bloqueia o IP por 10 minutos após 8 senhas erradas.
-- Áudio isolado por canal: ao apertar o PTT, o servidor informa a quem fala quais conexões podem ouvir, e o aparelho só envia o microfone a elas (`RTCRtpSender.replaceTrack`). Quem não tem permissão não recebe nenhum pacote de áudio.
-- A fonte de Áudio do AR continua sendo enviada a todos os operadores (o botão OUVIR só controla a reprodução).
-- Para produção pela internet, o projeto ainda precisa de TURN. Com muitos participantes, a malha WebRTC (cada um conectado a todos) pesa; um SFU resolveria isso.
+- Áudio isolado por canal no servidor de mídia: cada fala só é encaminhada para quem pode ouvir. Quem não tem permissão não recebe nenhum pacote, e nenhum cliente consegue liberar o áudio para si.
+- O Áudio do AR só é encaminhado para quem marcou OUVIR.
 
 ## Licença
 

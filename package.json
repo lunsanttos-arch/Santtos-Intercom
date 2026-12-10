@@ -1,17 +1,25 @@
 {
   "name": "santtos-intercom",
-  "version": "0.13.0",
+  "version": "0.14.0",
   "private": true,
   "description": "Intercom de produção para Windows e dispositivos móveis, com canais, push-to-talk e acesso local ou HTTPS.",
   "main": "server.js",
   "scripts": {
     "start": "node server.js",
-    "test": "node --check server.js && node --check public/app.js && node --check public/admin.js && node --check public/native.js && node --test"
+    "test": "node --check server.js && node --check media.js && node --check public/app.js && node --check public/admin.js && node --check public/native.js && node --check public/media-client.js && node --test test/server.test.js",
+    "build:client": "esbuild client-src/mediasoup-entry.js --bundle --minify --format=iife --target=safari15,chrome100,firefox100 --legal-comments=eof --outfile=public/vendor/mediasoup-client.min.js && esbuild client-src/qrcode-entry.js --bundle --minify --format=iife --target=safari15,chrome100,firefox100 --legal-comments=eof --outfile=public/vendor/qrcode.min.js",
+    "test:e2e": "node scripts/e2e-media.js"
   },
   "engines": {
-    "node": ">=18"
+    "node": ">=22"
   },
   "dependencies": {
+    "mediasoup": "^3.34.1",
     "ws": "8.21.3"
+  },
+  "devDependencies": {
+    "esbuild": "^0.28.2",
+    "mediasoup-client": "^3.27.0",
+    "qrcode-generator": "^1.5.2"
   }
 }

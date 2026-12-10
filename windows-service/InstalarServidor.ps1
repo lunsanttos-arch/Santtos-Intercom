@@ -41,6 +41,13 @@ if (Get-NetFirewallRule -DisplayName $firewallName -ErrorAction SilentlyContinue
 }
 New-NetFirewallRule -DisplayName $firewallName -Direction Inbound -Action Allow -Protocol TCP -LocalPort 8080 -Profile Private | Out-Null
 
+# Servidor de mídia (áudio): 40000 = rede local, 40001 = internet (encaminhar no roteador).
+foreach ($protocol in @('UDP', 'TCP')) {
+  $mediaRule = "Santtos Intercom - Audio $protocol"
+  if (Get-NetFirewallRule -DisplayName $mediaRule -ErrorAction SilentlyContinue) { Remove-NetFirewallRule -DisplayName $mediaRule }
+  New-NetFirewallRule -DisplayName $mediaRule -Direction Inbound -Action Allow -Protocol $protocol -LocalPort 40000-40001 -Profile Private,Domain,Public | Out-Null
+}
+
 Start-ScheduledTask -TaskName $taskName
 Start-Sleep -Seconds 2
 try {

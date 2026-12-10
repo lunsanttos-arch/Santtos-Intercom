@@ -2,7 +2,7 @@ name: App mobile
 
 on:
   push:
-    paths: ['public/**', 'mobile/**', '.github/workflows/mobile.yml']
+    paths: ['public/**', 'mobile/**', 'client-src/**', '.github/workflows/mobile.yml']
   pull_request:
     paths: ['public/**', 'mobile/**', '.github/workflows/mobile.yml']
   workflow_dispatch:
@@ -17,7 +17,7 @@ jobs:
         with: { node-version: 22, cache: npm, cache-dependency-path: mobile/package-lock.json }
       - uses: actions/setup-java@v4
         with: { distribution: temurin, java-version: 21 }
-      - uses: android-actions/setup-android@v3
+      # O runner ubuntu-latest já traz o Android SDK (ANDROID_HOME); a action setup-android falhava.
       - run: npm ci
       - run: npm run sync -- android
       - name: Gerar APK de teste
@@ -25,6 +25,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: santtos-intercom-android-debug
+          if-no-files-found: error
           path: mobile/android/app/build/outputs/apk/debug/app-debug.apk
 
   ios:

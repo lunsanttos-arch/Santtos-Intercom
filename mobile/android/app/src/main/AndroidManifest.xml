@@ -20,6 +20,14 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+
+            <!-- QR code do gerenciamento: santtos-intercom://connect?server=... -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="santtos-intercom" />
+            </intent-filter>
         </activity>
 
         <!-- Mantém o intercom ativo com a tela bloqueada (microfone em segundo plano). -->

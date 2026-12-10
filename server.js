@@ -5,6 +5,7 @@ const crypto = require('crypto');
 const os = require('os');
 const { spawn } = require('child_process');
 const { WebSocketServer, WebSocket } = require('ws');
+const { MediaServer, MEDIA_PORT, MEDIA_PUBLIC_PORT } = require('./media');
 
 const PORT = Number(process.env.PORT || 8080);
 const HOST = process.env.HOST || '0.0.0.0';
@@ -14,6 +15,7 @@ const DATA_DIR = process.env.DATA_DIR ? path.resolve(process.env.DATA_DIR) : pat
 const STATE_PATH = path.join(DATA_DIR, 'state.json');
 const config = JSON.parse(fs.readFileSync(path.join(ROOT, 'config.json'), 'utf8'));
 const sessions = new Map();
+const media = new MediaServer();
 const clients = new Set();
 const replyGrants = new Map();
 const activeCalls = new Map();
@@ -260,7 +262,7 @@ async function api(req, res) {
     return json(res, 200, { token, user: safeUser, defaultPassword: verifyPassword(user, '2468') });
   }
   if (url.pathname === '/api/health') {
-    return json(res, 200, { ok: true, participants: clients.size, uptime: Math.floor(process.uptime()) });
+    return json(res, 200, { ok: true, participants: clients.size, uptime: Math.floor(process.uptime()), media: Boolean(media.router) });
   }
   if (url.pathname.startsWith('/api/admin/') && !adminSession(req)) return json(res, 401, { error: 'Entre no gerenciamento para continuar.' });
   if (req.method === 'GET' && url.pathname === '/api/admin/state') return json(res, 200, publicState());
@@ -274,7 +276,13 @@ async function api(req, res) {
     for (const [token, item] of sessions) if (item.user.id === user.id && token !== session.token) sessions.delete(token);
     return json(res, 200, { ok: true });
   }
-  if (req.method === 'GET' && url.pathname === '/api/admin/tunnel/status') return json(res, 200, tunnelState);
+  if (req.method === 'GET' && url.pathname === '/api/admin/tunnel/status') return json(res, 200, { ...tunnelState, lanUrls: localAddresses(), media: { ...media.addresses, port: MEDIA_PORT, publicPort: MEDIA_PUBLIC_PORT, online: Boolean(media.router) } });
+  if (req.method === 'GET' && url.pathname === '/api/admin/media/routing') {
+    // Diagnóstico: para cada fonte de áudio ativa, quem o servidor de mídia libera para ouvir.
+    const routing = [...clients].filter(client => client.talkingOn || client.user.sourceType === 'ar')
+      .map(client => ({ id: client.id, name: client.user.displayName, channelId: client.talkingOn || 'ar', listeners: [...desiredListeners(client.id)] }));
+    return json(res, 200, { routing, flows: media.flows() });
+  }
   if (req.method === 'POST' && url.pathname === '/api/admin/tunnel/restart') {
     startQuickTunnel(); return json(res, 202, tunnelState);
   }
@@ -364,9 +372,8 @@ function profile(ws) {
 function memberList() { return [...clients].filter(client => client.user).map(profile); }
 function broadcast(payload, filter = () => true) { for (const client of clients) if (filter(client)) send(client, payload); }
 function permissions(user) { return state.roles.find(role => role.id === user.roleId) || { listen: [], talk: [], talkAll: false }; }
-// Isolamento de áudio: o servidor decide quais conexões podem ouvir quem está falando e
-// informa só ao remetente. O cliente envia a trilha do microfone apenas para esses pares
-// (RTCRtpSender.replaceTrack), então quem não tem permissão não recebe nenhum pacote de áudio.
+// Isolamento de áudio: o servidor de mídia (media.js) só retoma o encaminhamento do microfone
+// de quem fala para as conexões calculadas aqui. As demais não recebem nenhum pacote.
 function hears(client, channelId) {
   if (!client.user || client.user.sourceType === 'ar') return false;
   const listener = permissions(client.user);
@@ -382,8 +389,16 @@ function talkTargets(ws) {
   }
   return [...clients].filter(client => client !== ws && hears(client, channelId)).map(client => client.id);
 }
-function sendTalkTargets(ws) { send(ws, { type: 'talk-targets', channelId: ws.talkingOn || null, targets: talkTargets(ws) }); }
-function refreshTalkTargets() { for (const client of clients) if (client.talkingOn) sendTalkTargets(client); }
+function desiredListeners(speakerId) {
+  const speaker = [...clients].find(client => client.id === speakerId);
+  if (!speaker) return new Set();
+  if (speaker.user.sourceType === 'ar') return new Set([...clients].filter(client => client.arListen && client.user.sourceType !== 'ar').map(client => client.id));
+  return new Set(talkTargets(speaker));
+}
+media.desiredListeners = desiredListeners;
+media.notify = (ws, payload) => send(ws, payload);
+function sendTalkTargets(ws) { media.sync(ws.id); }
+function refreshTalkTargets() { media.sync(); }
 
 function leave(ws) {
   if (!clients.delete(ws)) return;
@@ -403,6 +418,7 @@ function leave(ws) {
     }
   }
   ws.talkingOn = null;
+  media.removePeer(ws);
   broadcast({ type: 'peer-left', id: ws.id }); broadcast({ type: 'members', members: memberList() });
   refreshTalkTargets();
 }
@@ -423,15 +439,22 @@ wss.on('connection', ws => {
       }
       ws.user = user;
       const existing = memberList(); clients.add(ws);
-      send(ws, { type: 'joined', id: ws.id, userId: user.id, peers: existing });
+      send(ws, { type: 'joined', id: ws.id, userId: user.id, peers: existing, rtpCapabilities: media.rtpCapabilities });
       broadcast({ type: 'members', members: memberList() });
       refreshTalkTargets();
       return;
     }
     if (!ws.user) return;
-    if (message.type === 'signal') {
-      const target = [...clients].find(client => client.id === message.target);
-      if (target) send(target, { type: 'signal', from: ws.id, name: ws.user.displayName, data: message.data });
+    if (message.type === 'request') {
+      const id = message.id;
+      media.handle(ws, String(message.method || ''), message.data || {})
+        .then(data => send(ws, { type: 'response', id, ok: true, data }))
+        .catch(error => send(ws, { type: 'response', id, ok: false, error: error.message || 'Falha no servidor de mídia.' }));
+      return;
+    }
+    if (message.type === 'ar-listen') {
+      ws.arListen = message.enabled === true;
+      for (const client of clients) if (client.user?.sourceType === 'ar') media.sync(client.id);
       return;
     }
     if (message.type === 'grant-reply') {
@@ -537,7 +560,19 @@ function localAddresses() {
   return addresses;
 }
 
-server.listen(PORT, HOST, () => {
+async function startServer() {
+  try {
+    const addresses = await media.start();
+    console.log(`Servidor de mídia ativo: rede local ${addresses.lan.join(', ') || '(nenhum IP)'} porta ${MEDIA_PORT} UDP/TCP` + (addresses.public ? `; internet ${addresses.public}:${MEDIA_PUBLIC_PORT} (encaminhe UDP/TCP no roteador)` : ''));
+  } catch (error) {
+    console.error(`ERRO: não foi possível iniciar o servidor de mídia: ${error.message}`);
+    console.error(`Verifique se as portas ${MEDIA_PORT}/${MEDIA_PUBLIC_PORT} estão livres e se "npm install" foi executado.`);
+    process.exit(1);
+  }
+  server.listen(PORT, HOST, onListening);
+}
+
+function onListening() {
   console.log(`\nSanttos Intercom disponível neste PC:`);
   console.log(`  http://localhost:${PORT}`);
   const addresses = localAddresses();
@@ -547,13 +582,15 @@ server.listen(PORT, HOST, () => {
   }
   console.log('\nMantenha esta janela aberta.\n');
   startQuickTunnel();
-});
+}
+startServer();
 
 function shutdown() {
   stopQuickTunnel(true);
   // server.close() espera todas as conexões terminarem; sem fechar os WebSockets o processo nunca encerrava.
   for (const client of wss.clients) client.terminate();
   wss.close();
+  media.close();
   server.close(() => process.exit(0));
   setTimeout(() => process.exit(0), 3000).unref();
 }

@@ -11,10 +11,11 @@ const PORT = 18000 + Math.floor(Math.random() * 1000);
 const BASE = `http://127.0.0.1:${PORT}`;
 const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'santtos-test-'));
 let server;
+let adminToken = '';
 
 before(async () => {
-  server = spawn(process.execPath, [path.join(__dirname, '..', 'server.js')], { env: { ...process.env, PORT: String(PORT), HOST: '127.0.0.1', DATA_DIR: dataDir, CLOUDFLARED_PATH: '/nonexistent' }, stdio: 'pipe' });
-  for (let i = 0; i < 50; i++) {
+  server = spawn(process.execPath, [path.join(__dirname, '..', 'server.js')], { env: { ...process.env, PORT: String(PORT), HOST: '127.0.0.1', DATA_DIR: dataDir, CLOUDFLARED_PATH: '/nonexistent', MEDIA_PORT: String(PORT + 100), MEDIA_DISABLE_PUBLIC: '1', MEDIA_LAN_IPS: '' }, stdio: 'pipe' });
+  for (let i = 0; i < 100; i++) {
     try { if ((await fetch(`${BASE}/api/health`)).ok) return; } catch {}
     await new Promise(resolve => setTimeout(resolve, 100));
   }
@@ -80,7 +81,8 @@ test('troca de senha do admin e bloqueio por tentativas', async () => {
   res = await post('/api/admin/password', { currentPassword: '2468', newPassword: 'nova-senha-forte' }, auth);
   assert.strictEqual(res.status, 200);
   res = await post('/api/admin/login', { username: 'admin', password: 'nova-senha-forte' });
-  assert.strictEqual((await res.json()).defaultPassword, false);
+  const relogged = await res.json(); adminToken = relogged.token;
+  assert.strictEqual(relogged.defaultPassword, false);
   let last;
   for (let i = 0; i < 9; i++) last = await post('/api/admin/login', { username: 'admin', password: 'errada' });
   assert.strictEqual(last.status, 429);
@@ -140,7 +142,7 @@ test('logout invalida a sessão', async () => {
 
 test('SIGTERM encerra o processo mesmo com WebSocket aberto', async () => {
   const port = PORT + 1; const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'santtos-test-'));
-  const child = spawn(process.execPath, [path.join(__dirname, '..', 'server.js')], { env: { ...process.env, PORT: String(port), HOST: '127.0.0.1', DATA_DIR: dir, CLOUDFLARED_PATH: '/nonexistent' }, stdio: 'ignore' });
+  const child = spawn(process.execPath, [path.join(__dirname, '..', 'server.js')], { env: { ...process.env, PORT: String(port), HOST: '127.0.0.1', DATA_DIR: dir, CLOUDFLARED_PATH: '/nonexistent', MEDIA_PORT: String(port + 200), MEDIA_DISABLE_PUBLIC: '1', MEDIA_LAN_IPS: '' }, stdio: 'ignore' });
   for (let i = 0; i < 50; i++) { try { if ((await fetch(`http://127.0.0.1:${port}/api/health`)).ok) break; } catch {} await new Promise(r => setTimeout(r, 100)); }
   const ws = new WebSocket(`ws://127.0.0.1:${port}`); ws.on('error', () => {}); await new Promise(r => ws.on('open', r));
   const started = Date.now(); child.kill('SIGTERM');
@@ -149,47 +151,61 @@ test('SIGTERM encerra o processo mesmo com WebSocket aberto', async () => {
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
-test('isolamento: quem fala recebe só a lista de conexões autorizadas a ouvir', async () => {
+test('isolamento: o servidor de mídia só libera cada fala para quem pode ouvir', async () => {
+  assert.ok(adminToken, 'token de admin obtido no teste de senha');
+  const routing = async () => (await (await fetch(`${BASE}/api/admin/media/routing`, { headers: { Authorization: `Bearer ${adminToken}` } })).json()).routing;
+  const listenersOf = async (id, expectCount) => {
+    for (let i = 0; i < 30; i++) {
+      const entry = (await routing()).find(item => item.id === id);
+      const list = entry ? [...entry.listeners].sort() : [];
+      if (expectCount === undefined || list.length === expectCount) return list;
+      await new Promise(resolve => setTimeout(resolve, 50));
+    }
+    throw new Error('rota não convergiu');
+  };
+  const health = await (await fetch(`${BASE}/api/health`)).json();
+  assert.strictEqual(health.media, true, 'servidor de mídia deveria estar ativo');
+
   const director = await join('Diretor', 'diretor');
   const camera = await join('Câmera', 'camera');
   const reporter = await join('Repórter', 'reporter');
   const producer = await join('Produção', 'producao');
-  const targetsOf = msg => [...msg.targets].sort();
+  const joinedMsg = await (async () => { const ws = client(); await ws.opened; const data = await (await post('/api/login', { displayName: 'Caps', roleId: 'camera' })).json(); ws.send(JSON.stringify({ type: 'join', token: data.token })); const msg = await ws.next('joined'); ws.close(); return msg; })();
+  assert.ok(joinedMsg.rtpCapabilities?.codecs?.some(codec => codec.mimeType === 'audio/opus'), 'joined deve trazer as capacidades Opus do servidor');
 
   camera.send(JSON.stringify({ type: 'talking', channelId: 'cameras', active: true }));
-  let msg = await camera.next('talk-targets', m => m.channelId === 'cameras');
-  assert.deepStrictEqual(targetsOf(msg), [director.id].sort(), 'Câmeras: só o diretor ouve');
+  await camera.next('talking');
+  assert.deepStrictEqual(await listenersOf(camera.id, 1), [director.id], 'Câmeras: só o diretor ouve');
 
-  // Alguém que ouve Câmeras entra durante a fala: a lista é atualizada na hora.
   const camera2 = await join('Câmera 2', 'camera');
-  msg = await camera.next('talk-targets', m => m.targets.includes(camera2.id));
-  assert.deepStrictEqual(targetsOf(msg), [director.id, camera2.id].sort());
+  assert.deepStrictEqual(await listenersOf(camera.id, 2), [director.id, camera2.id].sort(), 'quem entra durante a fala passa a ouvir');
   camera2.close();
-  msg = await camera.next('talk-targets', m => !m.targets.includes(camera2.id));
-  assert.deepStrictEqual(targetsOf(msg), [director.id]);
+  assert.deepStrictEqual(await listenersOf(camera.id, 1), [director.id]);
 
   camera.send(JSON.stringify({ type: 'talking', channelId: 'cameras', active: false }));
-  msg = await camera.next('talk-targets', m => m.channelId === null);
-  assert.deepStrictEqual(msg.targets, []);
+  await camera.next('talking', m => m.active === false);
+  assert.deepStrictEqual(await listenersOf(camera.id, 0), [], 'ao soltar ninguém recebe');
 
-  // Canal sem permissão de fala: nenhum destinatário.
   reporter.send(JSON.stringify({ type: 'talking', channelId: 'cameras', active: true }));
-  msg = await reporter.next('talk-targets');
-  assert.deepStrictEqual(msg.targets, []);
+  await reporter.next('permission-error');
+  assert.deepStrictEqual(await listenersOf(reporter.id, 0), [], 'sem permissão de fala, ninguém recebe');
 
   director.send(JSON.stringify({ type: 'talking', channelId: '__all__', active: true }));
-  msg = await director.next('talk-targets', m => m.channelId === '__all__');
-  assert.deepStrictEqual(targetsOf(msg), [camera.id, reporter.id, producer.id].sort());
+  await director.next('talking');
+  assert.deepStrictEqual(await listenersOf(director.id, 3), [camera.id, reporter.id, producer.id].sort());
   director.send(JSON.stringify({ type: 'talking', channelId: '__all__', active: false }));
 
-  // Retorno: só o diretor que liberou ouve, e a revogação corta o envio.
   director.send(JSON.stringify({ type: 'grant-reply', targetId: reporter.id }));
   await reporter.next('reply-granted');
   reporter.send(JSON.stringify({ type: 'talking', channelId: '__reply__', active: true }));
-  msg = await reporter.next('talk-targets', m => m.channelId === '__reply__');
-  assert.deepStrictEqual(msg.targets, [director.id]);
+  await reporter.next('talking', m => m.channelId === '__reply__');
+  assert.deepStrictEqual(await listenersOf(reporter.id, 1), [director.id], 'retorno: só o diretor ouve');
   director.send(JSON.stringify({ type: 'revoke-reply', targetId: reporter.id }));
-  msg = await reporter.next('talk-targets', m => m.channelId === '__reply__' && m.targets.length === 0);
-  assert.deepStrictEqual(msg.targets, []);
+  assert.deepStrictEqual(await listenersOf(reporter.id, 0), [], 'retorno revogado corta o áudio');
+
+  // Mensagens de mídia malformadas não derrubam nada.
+  reporter.send(JSON.stringify({ type: 'request', id: 1, method: 'produce', data: { transportId: 'x', kind: 'video' } }));
+  const response = await reporter.next('response');
+  assert.strictEqual(response.ok, false);
   for (const ws of [director, camera, reporter, producer]) ws.close();
 });

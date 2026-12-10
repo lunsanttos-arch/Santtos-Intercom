@@ -1,7 +1,6 @@
 const $ = selector => document.querySelector(selector);
 let state, adminToken = sessionStorage.getItem('santtos-admin-token') || '';
-let arSocket, arStream, arSession;
-const arPeers = new Map();
+let arSocket, arStream, arSession, arMedia;
 let tunnelPollTimer;
 
 function escapeHtml(value) { const div = document.createElement('div'); div.textContent = value; return div.innerHTML; }
@@ -49,6 +48,27 @@ function renderTunnel(tunnel) {
   $('#tunnel-message').textContent = tunnel.message || '';
   $('#tunnel-indicator').className = `tunnel-indicator ${tunnel.status === 'online' ? 'online' : tunnel.status === 'error' || tunnel.status === 'unavailable' ? 'error' : 'waiting'}`;
   $('#copy-tunnel-url').disabled = !tunnel.url;
+  renderQrCodes(tunnel.url || (tunnel.lanUrls || [])[0] || location.origin);
+  const media = tunnel.media;
+  if (media) {
+    $('#media-info').innerHTML = media.online
+      ? `<strong>Servidor de mídia ativo.</strong> Rede local: ${escapeHtml((media.lan || []).join(', ') || '—')} porta ${media.port} (UDP/TCP).` +
+        (media.public ? `<br>Internet: IP público <b>${escapeHtml(media.public)}</b>. Para ouvir/falar fora da rede pelo link HTTPS, encaminhe a porta <b>${media.publicPort} UDP e TCP</b> do roteador para este PC.` : '<br>IP público não detectado: fora da rede local, use uma VPN (ex.: Tailscale) ou defina MEDIA_PUBLIC_IP.')
+      : '<strong>Servidor de mídia parado.</strong> Reinicie o servidor.';
+  }
+}
+
+let lastQrAddress = '';
+function qrSvg(text) {
+  const qr = window.qrcode(0, 'M'); qr.addData(text); qr.make();
+  return qr.createSvgTag({ cellSize: 5, margin: 2, scalable: true });
+}
+function renderQrCodes(address) {
+  if (!window.qrcode || !address || address === lastQrAddress) return;
+  lastQrAddress = address;
+  $('#qr-app').innerHTML = qrSvg(`santtos-intercom://connect?server=${encodeURIComponent(address)}`);
+  $('#qr-web').innerHTML = qrSvg(address);
+  $('#qr-address').textContent = `Endereço do servidor: ${address}`;
 }
 
 async function refreshTunnel() {
@@ -95,22 +115,6 @@ async function loadArDevices() {
   } catch (error) { select.innerHTML = '<option value="">Acesso ao áudio bloqueado</option>'; $('#ar-status').textContent = 'Autorize o microfone para listar as entradas.'; }
 }
 
-function arSignal(target, data) { if (arSocket?.readyState === WebSocket.OPEN) arSocket.send(JSON.stringify({ type: 'signal', target, data })); }
-
-function createArPeer(id, initiator) {
-  const pc = new RTCPeerConnection({ iceServers: arSession.iceServers }); arPeers.set(id, pc);
-  arStream.getTracks().forEach(track => pc.addTrack(track, arStream));
-  pc.onicecandidate = event => event.candidate && arSignal(id, { candidate: event.candidate });
-  if (initiator) pc.createOffer().then(offer => pc.setLocalDescription(offer)).then(() => arSignal(id, { description: pc.localDescription }));
-  return pc;
-}
-
-async function handleArSignal(message) {
-  const pc = arPeers.get(message.from) || createArPeer(message.from, false), data = message.data;
-  if (data.description) { await pc.setRemoteDescription(data.description); if (data.description.type === 'offer') { await pc.setLocalDescription(await pc.createAnswer()); arSignal(message.from, { description: pc.localDescription }); } }
-  else if (data.candidate) await pc.addIceCandidate(data.candidate).catch(() => {});
-}
-
 async function startArSource() {
   try {
     if (!$('#ar-enabled').checked) { $('#ar-enabled').checked = true; }
@@ -126,9 +130,18 @@ async function startArSource() {
     arSocket.onopen = () => arSocket.send(JSON.stringify({ type: 'join', token: arSession.token }));
     arSocket.onmessage = async event => {
       const message = JSON.parse(event.data);
-      if (message.type === 'joined') { message.peers.forEach(peer => createArPeer(peer.id, true)); $('#ar-status').textContent = '● Áudio do AR transmitindo'; $('#ar-status').classList.add('online'); $('#start-ar-source').disabled = true; $('#stop-ar-source').disabled = false; }
-      if (message.type === 'signal') await handleArSignal(message);
-      if (message.type === 'peer-left') { arPeers.get(message.id)?.close(); arPeers.delete(message.id); }
+      if (arSocket !== sourceSocket) return;
+      if (arMedia?.handleMessage(message)) return;
+      if (message.type === 'joined') {
+        // A fonte só transmite: envia a entrada escolhida ao servidor de mídia, que encaminha
+        // apenas para os operadores que marcaram OUVIR.
+        arMedia?.close();
+        arMedia = new window.SanttosMedia({ send: payload => sourceSocket.send(JSON.stringify(payload)), onState: (direction, state) => { if (state === 'failed') $('#ar-status').textContent = 'Falha de conexão de áudio com o servidor.'; } });
+        try {
+          await arMedia.start(message.rtpCapabilities, { track: arStream.getAudioTracks()[0], receive: false, paused: false });
+          $('#ar-status').textContent = '● Áudio do AR transmitindo'; $('#ar-status').classList.add('online'); $('#start-ar-source').disabled = true; $('#stop-ar-source').disabled = false;
+        } catch (error) { $('#ar-status').textContent = `Falha ao transmitir: ${error.message}`; }
+      }
     };
     arSocket.onclose = () => { if (arSocket === sourceSocket && arStream) $('#ar-status').textContent = 'Fonte desconectada. Clique em iniciar novamente.'; };
   } catch (error) { stopArSource(); $('#ar-status').textContent = error.message || 'Não foi possível iniciar o Áudio do AR.'; status($('#ar-status').textContent, true); }
@@ -136,7 +149,7 @@ async function startArSource() {
 
 function stopArSource() {
   const socket = arSocket; arSocket = null; if (socket) socket.close();
-  arPeers.forEach(peer => peer.close()); arPeers.clear();
+  arMedia?.close(); arMedia = null;
   arStream?.getTracks().forEach(track => track.stop()); arStream = null; arSession = null;
   if ($('#ar-status')) { $('#ar-status').textContent = 'Fonte parada'; $('#ar-status').classList.remove('online'); }
   if ($('#start-ar-source')) $('#start-ar-source').disabled = false;

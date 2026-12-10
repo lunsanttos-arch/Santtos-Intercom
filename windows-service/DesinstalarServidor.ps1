@@ -12,6 +12,9 @@ if (Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue) {
   Stop-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
   Unregister-ScheduledTask -TaskName $taskName -Confirm:$false
 }
+foreach ($mediaRule in @('Santtos Intercom - Audio UDP', 'Santtos Intercom - Audio TCP')) {
+  if (Get-NetFirewallRule -DisplayName $mediaRule -ErrorAction SilentlyContinue) { Remove-NetFirewallRule -DisplayName $mediaRule }
+}
 if (Get-NetFirewallRule -DisplayName $firewallName -ErrorAction SilentlyContinue) {
   Remove-NetFirewallRule -DisplayName $firewallName
 }

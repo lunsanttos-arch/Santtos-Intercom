@@ -43,6 +43,17 @@
 		<string>UIInterfaceOrientationLandscapeLeft</string>
 		<string>UIInterfaceOrientationLandscapeRight</string>
 	</array>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>br.com.santtos.intercom</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>santtos-intercom</string>
+			</array>
+		</dict>
+	</array>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>O Santtos Intercom usa o microfone para você falar nos canais de produção (push-to-talk).</string>
 	<key>NSLocalNetworkUsageDescription</key>
