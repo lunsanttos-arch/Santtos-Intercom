@@ -1,6 +1,10 @@
 # Santtos Intercom
 
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+
 Intercom de produção para TV, eventos e transmissões ao vivo. O sistema oferece canais configuráveis, push-to-talk, chamadas individuais, permissões por função, áudio do AR e acesso por rede local ou HTTPS.
+
+> **English summary:** Production intercom for TV, live events and broadcasts: configurable channels, push-to-talk, private calls from the director, role-based permissions and program (on-air) audio return. Runs in the browser on Windows, Android and iPhone, with a Windows background server and optional HTTPS access through Cloudflare Tunnel.
 
 ## Recursos atuais
 
@@ -62,3 +66,19 @@ Edição profissional planejada com motor de áudio nativo, integração via Dan
 ## Licença
 
 Código proprietário da Santtos. Todos os direitos reservados.
+
+## Santtos broadcast suite
+
+Open-source tools for small TV stations, maintained by
+[@lunsanttos-arch](https://github.com/lunsanttos-arch):
+
+- [SanTTos Playout](https://github.com/lunsanttos-arch/santtostv-playout): TV playout and automation (Windows)
+- [Santtos Intercom](https://github.com/lunsanttos-arch/Santtos-Intercom): production intercom (browser, Windows, Android, iPhone)
+- [TVReporterSRT](https://github.com/lunsanttos-arch/TVReporterSRT) and [TVReporterSRT-Android](https://github.com/lunsanttos-arch/TVReporterSRT-Android): live SRT contribution from phones
+- [Santtos Virtual Cable](https://github.com/lunsanttos-arch/Santtos-Virtual-Cable): low-latency virtual audio cable (Windows)
+- [SanttosSignage](https://github.com/lunsanttos-arch/SanttosSignage): digital signage player (Android TV)
+
+## License / Licenca
+
+Source code released under the [MIT License](LICENSE). Third-party components
+keep their own licenses: [ws](https://github.com/websockets/ws) (MIT) and, optionally, [cloudflared](https://github.com/cloudflare/cloudflared) (Apache-2.0), downloaded at install time.
